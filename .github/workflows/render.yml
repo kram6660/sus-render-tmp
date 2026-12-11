@@ -9,7 +9,7 @@ on:
       end: {description: 'last frame (inclusive)', default: '3794'}
       chunk: {description: 'frames per job', default: '180'}
       gl: {description: 'swangle | angle | swiftshader', default: 'swangle'}
-      conc: {description: 'remotion --concurrency', default: '4'}
+      conc: {description: 'remotion --concurrency (empty = nproc)', default: ''}
       tag: {description: 'release tag holding src.tgz + pub_*.tar', default: 'assets'}
       concat: {description: 'concat all chunks at end (true/false)', default: 'false'}
       keyframes: {description: 'also upload stills of these offsets in each chunk (e.g. 0,15,29)', default: ''}
@@ -62,10 +62,11 @@ jobs:
       - name: render
         run: |
           mkdir -p out
+          C="${{ inputs.conc }}"; [ -n "$C" ] || C=$(nproc); echo "cores=$(nproc) conc=$C"
           T0=$(date +%s)
           ok=0
           for i in 1 2 3; do
-            npx remotion render src/index.ts SUS out/${{ matrix.name }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --muted --gl=${{ inputs.gl }} --crf=16 --concurrency=${{ inputs.conc }} --timeout=600000 --log=error && { ok=1; break; }
+            npx remotion render src/index.ts SUS out/${{ matrix.name }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --muted --gl=${{ inputs.gl }} --crf=16 --concurrency=$C --timeout=600000 --log=error && { ok=1; break; }
             echo "attempt $i failed"
           done
           T1=$(date +%s); N=$(( ${{ matrix.b }} - ${{ matrix.a }} + 1 ))
