@@ -7,7 +7,7 @@ on:
         default: ''
       start: {description: 'first frame', default: '0'}
       end: {description: 'last frame (inclusive)', default: '3794'}
-      chunk: {description: 'frames per job', default: '180'}
+      chunk: {description: 'frames per job', default: '190'}
       gl: {description: 'swangle | angle | swiftshader', default: 'swangle'}
       conc: {description: 'remotion --concurrency (empty = nproc)', default: ''}
       tag: {description: 'release tag holding src.tgz + pub_*.tar', default: 'assets'}
