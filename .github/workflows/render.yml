@@ -1,0 +1,101 @@
+name: render-sus
+on:
+  workflow_dispatch:
+    inputs:
+      ranges:
+        description: 'explicit ranges "a-b,c-d" (overrides start/end/chunk)'
+        default: ''
+      start: {description: 'first frame', default: '0'}
+      end: {description: 'last frame (inclusive)', default: '3794'}
+      chunk: {description: 'frames per job', default: '180'}
+      gl: {description: 'swangle | angle | swiftshader', default: 'swangle'}
+      conc: {description: 'remotion --concurrency', default: '4'}
+      tag: {description: 'release tag holding src.tgz + pub_*.tar', default: 'assets'}
+      concat: {description: 'concat all chunks at end (true/false)', default: 'false'}
+      keyframes: {description: 'also upload stills of these offsets in each chunk (e.g. 0,15,29)', default: ''}
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - id: p
+        run: |
+          python3 - <<'PY' >> $GITHUB_OUTPUT
+          import json
+          r = "${{ inputs.ranges }}".strip()
+          if r:
+              rs = [tuple(map(int, x.split('-'))) for x in r.split(',') if x]
+          else:
+              s, e, c = int("${{ inputs.start }}"), int("${{ inputs.end }}"), int("${{ inputs.chunk }}")
+              rs = [(a, min(e, a + c - 1)) for a in range(s, e + 1, c)]
+          print("matrix=" + json.dumps({"include": [{"a": a, "b": b, "name": f"c{a:05d}"} for a, b in rs]}))
+          PY
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 40
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk ffmpeg libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 >/dev/null || true
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: assets
+        run: |
+          mkdir -p dl public
+          gh release download "${{ inputs.tag }}" -D dl -R "$GITHUB_REPOSITORY"
+          tar xzf dl/src.tgz
+          for t in dl/pub_*.tar; do tar xf "$t" -C public; done
+          rm -rf dl; ls public; ls public/seq | wc -l; du -sh public
+      - name: render
+        run: |
+          mkdir -p out
+          T0=$(date +%s)
+          ok=0
+          for i in 1 2 3; do
+            npx remotion render src/index.ts SUS out/${{ matrix.name }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --muted --gl=${{ inputs.gl }} --crf=16 --concurrency=${{ inputs.conc }} --timeout=600000 --log=error && { ok=1; break; }
+            echo "attempt $i failed"
+          done
+          T1=$(date +%s); N=$(( ${{ matrix.b }} - ${{ matrix.a }} + 1 ))
+          echo "${{ matrix.name }} frames=$N secs=$((T1-T0)) per_frame=$(python3 -c "print(round(($T1-$T0)/$N,2))") ok=$ok" | tee out/${{ matrix.name }}.time
+          [ $ok = 1 ]
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 out/${{ matrix.name }}.mp4 | tee -a out/${{ matrix.name }}.time
+      - name: stills
+        if: ${{ inputs.keyframes != '' }}
+        run: |
+          for k in $(echo "${{ inputs.keyframes }}" | tr ',' ' '); do
+            ffmpeg -v error -y -i out/${{ matrix.name }}.mp4 -vf "select=eq(n\,$k)" -vframes 1 -q:v 3 out/${{ matrix.name }}_f$(( ${{ matrix.a }} + k )).jpg || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: out/
+          retention-days: 7
+  concat:
+    needs: render
+    if: ${{ inputs.concat == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: parts, pattern: 'c*', merge-multiple: true}
+      - run: |
+          sudo apt-get install -y -qq ffmpeg >/dev/null || true
+          cd parts; ls; cat *.time
+          ls c*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
+          ffmpeg -v error -f concat -safe 0 -i list.txt -c copy ../SUS_full.mp4
+          cd ..; ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height,r_frame_rate -of default=nw=1 SUS_full.mp4 | tee SUS_full.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: SUS_full, path: 'SUS_full.*', retention-days: 7}
