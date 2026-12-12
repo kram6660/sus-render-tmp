@@ -24,7 +24,7 @@ jobs:
             ffmpeg -v info -i $x.mp4 -vf "scale=960:-2,blackdetect=d=0.03:pix_th=0.08" -an -f null - 2>&1 | grep blackdetect > $N/black_$x.txt || true
             ffmpeg -v info -i $x.mp4 -vf "scale=960:-2,freezedetect=n=0.001:d=1" -an -f null - 2>&1 | grep freeze > $N/freeze_$x.txt || true
           done
-          ffmpeg -v error -i new.mp4 -i old.mp4 -lavfi "[0:v]scale=960:540,format=gray[a];[1:v]scale=960:540,format=gray[b];[a][b]ssim=stats_file=$N/ssim.txt" -f null - || true
+          ffmpeg -v error -i new.mp4 -i old.mp4 -lavfi "[0:v]setpts=N/30/TB,scale=960:540,format=gray[a];[1:v]setpts=N/30/TB,scale=960:540,format=gray[b];[a][b]ssim=stats_file=$N/ssim.txt" -f null - || true
           for f in $(echo "${{ inputs.frames }}" | tr ',' ' '); do
             for x in new old; do ffmpeg -v error -y -i $x.mp4 -vf "select=eq(n\,$f),scale=1920:1080" -vframes 1 -q:v 2 $N/${x}_$f.jpg; done
           done
