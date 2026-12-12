@@ -47,8 +47,8 @@ jobs:
       - name: assets
         run: |
           mkdir -p dl arch public/seq
-          gh release download "${{ inputs.tag }}" -D dl -R "$GITHUB_REPOSITORY" -p srcs.tgz -p pub.tgz
-          tar xzf dl/srcs.tgz -C arch; tar xzf dl/pub.tgz -C arch
+          gh release download "${{ inputs.tag }}" -D dl -R "$GITHUB_REPOSITORY" -p "srcs*.tgz" -p pub.tgz
+          for t in dl/srcs*.tgz; do tar xzf $t -C arch; done; tar xzf dl/pub.tgz -C arch
           rm -rf src; cp -r "arch/${{ inputs.src }}/src" src
           python3 tools/mkpub.py
           for s in ${{ inputs.seqs }}; do gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -p "$s.tar" -O - | tar xf - -C public/seq; done
