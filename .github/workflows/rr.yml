@@ -1,0 +1,94 @@
+name: rerender
+on:
+  workflow_dispatch:
+    inputs:
+      film: {description: 'output name, e.g. LEO', required: true}
+      comp: {description: 'composition id', required: true}
+      src: {description: 'project dir inside srcs.tgz, e.g. box3/h3/rm_L', required: true}
+      seqs: {description: 'seq tar assets (space sep), e.g. "seq_l"', required: true}
+      end: {description: 'last frame', default: '3794'}
+      chunk: {description: 'frames per job', default: '250'}
+      ranges: {description: 'explicit ranges a-b,c-d (overrides)', default: ''}
+      extra: {description: 'extra remotion flags', default: '--crf=16'}
+      olds: {description: 'old film assets to take audio from (space sep)', default: ''}
+      tag: {default: 'rr1212'}
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {matrix: '${{ steps.p.outputs.matrix }}'}
+    steps:
+      - id: p
+        run: |
+          python3 - <<'PY' >> $GITHUB_OUTPUT
+          import json
+          r="${{ inputs.ranges }}".strip()
+          if r: rs=[tuple(map(int,x.split('-'))) for x in r.split(',') if x]
+          else:
+              e,c=int("${{ inputs.end }}"),int("${{ inputs.chunk }}"); rs=[(a,min(e,a+c-1)) for a in range(0,e+1,c)]
+          print("matrix="+json.dumps({"include":[{"a":a,"b":b,"name":f"c{a:05d}"} for a,b in rs]}))
+          PY
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy: {fail-fast: false, max-parallel: 20, matrix: '${{ fromJson(needs.plan.outputs.matrix) }}'}
+    env: {GH_TOKEN: '${{ github.token }}'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk ffmpeg libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 >/dev/null || true
+          npm ci --no-audit --no-fund
+      - name: assets
+        run: |
+          mkdir -p dl arch public/seq
+          gh release download "${{ inputs.tag }}" -D dl -R "$GITHUB_REPOSITORY" -p srcs.tgz -p pub.tgz
+          tar xzf dl/srcs.tgz -C arch; tar xzf dl/pub.tgz -C arch
+          rm -rf src; cp -r "arch/${{ inputs.src }}/src" src
+          python3 tools/mkpub.py
+          for s in ${{ inputs.seqs }}; do gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -p "$s.tar" -O - | tar xf - -C public/seq; done
+          ls public/seq | wc -l; du -sh public; df -h . | tail -1
+      - name: render
+        run: |
+          mkdir -p out; C=$(nproc); T0=$(date +%s); ok=0
+          for i in 1 2 3; do
+            npx remotion render src/index.ts ${{ inputs.comp }} out/${{ matrix.name }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --muted --gl=swangle --concurrency=$C --timeout=600000 --log=error ${{ inputs.extra }} && { ok=1; break; }
+            echo "attempt $i failed"
+          done
+          T1=$(date +%s); echo "${{ matrix.name }} secs=$((T1-T0)) ok=$ok" | tee out/${{ matrix.name }}.time
+          [ $ok = 1 ]
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 out/${{ matrix.name }}.mp4 | tee -a out/${{ matrix.name }}.time
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: '${{ matrix.name }}', path: out/, retention-days: 7}
+  concat:
+    needs: render
+    runs-on: ubuntu-latest
+    env: {GH_TOKEN: '${{ github.token }}'}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: parts, pattern: 'c*', merge-multiple: true}
+      - run: |
+          sudo apt-get install -y -qq ffmpeg >/dev/null || true
+          F=${{ inputs.film }}; cd parts; cat *.time
+          ls c*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
+          ffmpeg -v error -f concat -safe 0 -i list.txt -c copy -movflags +faststart ../${F}_video.mp4
+          cd ..; ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height,r_frame_rate -of default=nw=1 ${F}_video.mp4 | tee ${F}_info.txt
+          for o in ${{ inputs.olds }}; do
+            gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -p "$o" -O old.mp4
+            n=${o#old_}; n=${n%.mp4}_rr1212.mp4
+            if ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 old.mp4 | grep -q .; then
+              ffmpeg -v error -y -i ${F}_video.mp4 -i old.mp4 -map 0:v -map 1:a -c copy -movflags +faststart $n
+            else
+              ffmpeg -v error -y -i ${F}_video.mp4 -map 0:v -c copy -movflags +faststart $n
+            fi
+            for x in old.mp4 $n; do echo "== $o $x $(md5sum < $x | cut -c1-32) $(stat -c %s $x)"; ffprobe -v error -count_frames -show_entries stream=codec_type,codec_name,width,height,r_frame_rate,nb_read_frames,duration:format=duration -of compact $x; done | tee -a ${F}_info.txt
+            gh release upload "${{ inputs.tag }}" $n -R "$GITHUB_REPOSITORY" --clobber
+            rm old.mp4
+          done
+          gh release upload "${{ inputs.tag }}" ${F}_video.mp4 ${F}_info.txt -R "$GITHUB_REPOSITORY" --clobber
