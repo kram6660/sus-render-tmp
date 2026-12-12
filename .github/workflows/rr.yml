@@ -12,6 +12,8 @@ on:
       extra: {description: 'extra remotion flags', default: '--crf=16'}
       olds: {description: 'old film assets to take audio from (space sep)', default: ''}
       tag: {default: 'rr1212'}
+      base_run: {description: 'patch mode: take chunk artifacts from this earlier run id', default: ''}
+      drop: {description: 'patch mode: base chunk names to drop (space sep)', default: ''}
 permissions:
   contents: write
 jobs:
@@ -71,6 +73,11 @@ jobs:
     runs-on: ubuntu-latest
     env: {GH_TOKEN: '${{ github.token }}'}
     steps:
+      - name: base chunks
+        if: ${{ inputs.base_run != '' }}
+        run: |
+          mkdir -p parts; gh run download ${{ inputs.base_run }} -R $GITHUB_REPOSITORY -p 'c*' -D base
+          cp base/*/* parts/; for d in ${{ inputs.drop }}; do rm -f parts/$d.mp4 parts/$d.time; done; ls parts
       - uses: actions/download-artifact@v4
         with: {path: parts, pattern: 'c*', merge-multiple: true}
       - run: |
